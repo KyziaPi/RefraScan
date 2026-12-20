@@ -448,6 +448,38 @@ def create_multimodal_generator(
             ), np.asarray(labels, dtype=np.int32)
 
 
+def create_age_generator(
+    df,
+    batch_size=16,
+    age_col="age_scaled",
+    shuffle=False,
+):
+    """Create a finite generator for an age-only three-class model."""
+    df_copy = df.copy().reset_index(drop=True)
+    indices = np.arange(len(df_copy))
+
+    if age_col not in df_copy.columns:
+        raise ValueError(
+            f"Age column {age_col!r} is missing. Scale the age feature before "
+            "creating an age-only generator."
+        )
+
+    while True:
+        if shuffle:
+            np.random.shuffle(indices)
+
+        for start in range(0, len(indices), batch_size):
+            batch_indices = indices[start:start + batch_size]
+            ages = df_copy.iloc[batch_indices][age_col].astype(
+                np.float32
+            ).to_numpy().reshape(-1, 1)
+            labels = df_copy.iloc[batch_indices][
+                "classification_encoded"
+            ].astype(np.int32).to_numpy()
+
+            yield ages, labels
+
+
 def calculate_class_weights(df, target_col):
     """Calculate weights from the training fold only."""
     classes = np.unique(df[target_col])

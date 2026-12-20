@@ -1,25 +1,38 @@
 # src/cross_validation.py
-import os
+import json
 import math
+import os
+import random
+import uuid
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
+import tensorflow as tf
 from sklearn.model_selection import StratifiedGroupKFold, GroupShuffleSplit
 
 from src.preprocessing import (
     CLASS_NAMES,
     calculate_class_weights,
+    create_age_generator,
     create_image_generator,
     create_multimodal_generator,
     scale_age_feature,
 )
 from src.models import build_model, set_fine_tuning
 from src.train import train_model
-from src.evaluate import evaluate_model, metrics_to_row
+from src.evaluate import (
+    evaluate_holdout_diagnostics,
+    evaluate_model,
+    export_holdout_diagnostics,
+    metrics_to_row,
+)
 
 
 RANDOM_STATE = 42
 
 MODEL_INPUT_SHAPES = {
+    "age": (1,),
     "efficientnet": (300, 300, 3),
     "resnet50": (224, 224, 3),
     "densenet121": (224, 224, 3),
@@ -36,6 +49,72 @@ def get_input_image_shape(model_name):
         )
 
     return MODEL_INPUT_SHAPES[model_name]
+
+
+def _is_age_model(model_name):
+    return str(model_name).lower() == "age"
+
+
+def _split_inner_validation(
+    outer_train_df,
+    patient_col,
+    target_col,
+    n_splits,
+    random_state,
+):
+    """Split outer-training records into patient-disjoint inner train/validation."""
+    splitter = StratifiedGroupKFold(
+        n_splits=n_splits,
+        shuffle=True,
+        random_state=random_state,
+    )
+    train_idx, val_idx = next(
+        splitter.split(
+            outer_train_df,
+            y=outer_train_df[target_col],
+            groups=outer_train_df[patient_col],
+        )
+    )
+    inner_train_df = (
+        outer_train_df.iloc[train_idx].copy().reset_index(drop=True)
+    )
+    inner_val_df = outer_train_df.iloc[val_idx].copy().reset_index(drop=True)
+
+    overlap = set(inner_train_df[patient_col]) & set(inner_val_df[patient_col])
+    if overlap:
+        raise RuntimeError(
+            f"Patient leakage detected in inner split: {sorted(overlap)}"
+        )
+
+    expected_classes = set(range(len(CLASS_NAMES)))
+    missing_outer_classes = expected_classes - set(
+        outer_train_df[target_col].unique()
+    )
+    if missing_outer_classes:
+        raise ValueError(
+            "The outer training split is missing classes "
+            f"{sorted(missing_outer_classes)}; reduce outer_splits or inspect "
+            "patient-level class counts."
+        )
+    for split_name, split_df in (
+        ("inner training", inner_train_df),
+        ("inner validation", inner_val_df),
+    ):
+        missing_classes = expected_classes - set(split_df[target_col].unique())
+        if missing_classes:
+            raise ValueError(
+                f"The {split_name} split is missing classes "
+                f"{sorted(missing_classes)}; reduce inner_splits or inspect "
+                "patient-level class counts."
+            )
+    return inner_train_df, inner_val_df
+
+
+def _set_fold_seed(seed):
+    """Reset Python, NumPy, and TensorFlow RNGs for a reproducible model fold."""
+    random.seed(seed)
+    np.random.seed(seed)
+    tf.random.set_seed(seed)
 
 
 def split_holdout_test(
@@ -156,7 +235,20 @@ def _build_generators(
     metadata_cols=None,
 ):
     """Build training and validation generators using identical image rules."""
-    if use_metadata:
+    if use_metadata and metadata_cols == ["age_scaled"]:
+        train_gen = create_age_generator(
+            train_df,
+            batch_size=batch_size,
+            age_col="age_scaled",
+            shuffle=True,
+        )
+        val_gen = create_age_generator(
+            val_df,
+            batch_size=batch_size,
+            age_col="age_scaled",
+            shuffle=False,
+        )
+    elif use_metadata:
         train_gen = create_multimodal_generator(
             train_df,
             metadata_cols=metadata_cols,
@@ -205,6 +297,13 @@ def _build_test_generator(
     metadata_cols=None,
 ):
     """Create a deterministic holdout generator for the final evaluation only."""
+    if use_metadata and metadata_cols == ["age_scaled"]:
+        return create_age_generator(
+            test_df,
+            batch_size=batch_size,
+            age_col="age_scaled",
+            shuffle=False,
+        )
     if use_metadata:
         return create_multimodal_generator(
             test_df,
@@ -257,22 +356,31 @@ def run_cross_validation(
     fine_tune_epochs=15,
     fine_tune_learning_rate=1e-5,
     fine_tune_stages=None,
+    save_checkpoints=True,
+    inner_splits=5,
+    random_state=RANDOM_STATE,
 ):
     """
-    Run the controlled development-data experiment.
+    Run patient-grouped nested cross-validation on development data.
 
-    IMPORTANT: this function evaluates only validation folds. The 15% holdout
-    is returned separately and is never used to select a model or hyperparameter.
+    Each outer training fold is split again by patient for early stopping.
+    Outer validation folds are used only for evaluation. The untouched 15%
+    holdout remains separate and is not used for model selection.
     """
-    if preprocess_input is None:
+    if preprocess_input is None and not _is_age_model(model_name):
         raise ValueError("A backbone-specific preprocess_input function is required.")
+    if inner_splits < 2:
+        raise ValueError("inner_splits must be at least 2.")
 
     input_image_shape = get_input_image_shape(model_name)
 
     # Ensure experiment artifacts directory exists
     os.makedirs(output_dir, exist_ok=True)
 
-    if use_metadata and metadata_cols is None:
+    if _is_age_model(model_name):
+        use_metadata = True
+        metadata_cols = ["age_scaled"]
+    elif use_metadata and metadata_cols is None:
         raise ValueError("metadata_cols must be provided when use_metadata=True.")
 
     # -------------------------------------------------------------------------
@@ -285,19 +393,22 @@ def run_cross_validation(
     )
 
     # -------------------------------------------------------------------------
-    # 2. Ten-fold Stratified Group CV on the remaining 85%.
+    # 2. Stratified patient-grouped outer CV on the remaining 85%.
     # -------------------------------------------------------------------------
     sgkf = StratifiedGroupKFold(
         n_splits=n_splits,
         shuffle=True,
-        random_state=RANDOM_STATE,
+        random_state=random_state,
     )
 
     fold_rows = []
     fold_models = []
 
     print("\n" + "=" * 70)
-    print(f"{model_name.upper()} | {'IMAGE + AGE' if use_metadata else 'IMAGE ONLY'}")
+    print(
+        f"{model_name.upper()} | "
+        f"{'AGE ONLY' if _is_age_model(model_name) else ('IMAGE + AGE' if use_metadata else 'IMAGE ONLY')}"
+    )
     print(f"{n_splits}-FOLD STRATIFIED GROUP CROSS-VALIDATION")
     print("=" * 70)
 
@@ -311,24 +422,54 @@ def run_cross_validation(
     ):
         print(f"\n--- Fold {fold}/{n_splits} ---")
 
-        train_df = development_df.iloc[train_idx].copy().reset_index(drop=True)
-        val_df = development_df.iloc[val_idx].copy().reset_index(drop=True)
+        outer_train_df = (
+            development_df.iloc[train_idx].copy().reset_index(drop=True)
+        )
+        outer_val_df = (
+            development_df.iloc[val_idx].copy().reset_index(drop=True)
+        )
+        missing_outer_classes = set(range(len(CLASS_NAMES))) - set(
+            outer_val_df[target_col].unique()
+        )
+        if missing_outer_classes:
+            raise ValueError(
+                f"Outer validation fold {fold} is missing classes "
+                f"{sorted(missing_outer_classes)}; reduce n_splits or inspect "
+                "patient-level class counts."
+            )
 
         # Explicit leakage check for this fold.
-        train_patients = set(train_df[patient_col])
-        val_patients = set(val_df[patient_col])
+        train_patients = set(outer_train_df[patient_col])
+        val_patients = set(outer_val_df[patient_col])
         overlap = train_patients & val_patients
         if overlap:
             raise RuntimeError(f"Patient leakage detected in fold {fold}: {overlap}")
 
-        # Age is fitted ONLY on the training fold when it is part of the ablation.
+        fold_seed = int((random_state * 1009 + fold) % (2**32 - 1))
+        tf.keras.backend.clear_session()
+        _set_fold_seed(fold_seed)
+
+        # Early stopping sees only an inner validation split. The outer fold is
+        # retained for a single evaluation after all training stages complete.
+        train_df, val_df = _split_inner_validation(
+            outer_train_df,
+            patient_col=patient_col,
+            target_col=target_col,
+            n_splits=inner_splits,
+            random_state=fold_seed,
+        )
+
+        # Fit metadata transforms on inner training data only, then apply them
+        # to inner validation and outer evaluation records.
         if use_metadata:
-            train_df, val_df = scale_age_feature(
+            train_df, val_df, outer_val_df = scale_age_feature(
                 train_df,
                 val_df,
+                test_df=outer_val_df,
                 age_col="age",
                 scaler_save_path=os.path.join(
-                    output_dir, f"{model_name}_fold_{fold}_age_scaler.joblib"
+                    output_dir,
+                    f"{model_name}_seed_{random_state}_fold_{fold}_age_scaler.joblib",
                 ),
             )
 
@@ -359,9 +500,14 @@ def run_cross_validation(
             use_metadata=use_metadata,
         )
 
-        frozen_path = os.path.join(
-            output_dir, f"{model_name}_{'age' if use_metadata else 'image'}_fold_{fold}_frozen.keras"
-        )
+        if save_checkpoints:
+            frozen_name = (
+                f"{model_name}_{'age' if use_metadata else 'image'}_"
+                f"seed_{random_state}_fold_{fold}_frozen.keras"
+            )
+        else:
+            frozen_name = f".tmp_{uuid.uuid4().hex}_frozen.keras"
+        frozen_path = os.path.join(output_dir, frozen_name)
 
         # ---------------------------------------------------------------------
         # 3. Train the frozen-backbone model first.
@@ -378,16 +524,18 @@ def run_cross_validation(
             class_weight=class_weights,
         )
 
+        if not save_checkpoints and os.path.isfile(frozen_path):
+            os.remove(frozen_path)
 
         # ---------------------------------------------------------------------
         # 4. Optional controlled fine-tuning of upper backbone layers.
         # ---------------------------------------------------------------------
-        if fine_tune:
+        if fine_tune and not _is_age_model(model_name):
             # Progressive fine-tuning: begin with a small number of upper
             # layers, then expand the trainable region while keeping the
             # learning rate low. The exact stages are fixed before training.
             stages = fine_tune_stages or [fine_tune_layers]
-            saved_path = frozen_path
+            saved_path = frozen_path if save_checkpoints else None
 
             for stage_number, trainable_layers in enumerate(stages, start=1):
                 print(
@@ -398,10 +546,14 @@ def run_cross_validation(
                     model, model_name, trainable_layers=trainable_layers
                 )
 
-                fine_path = os.path.join(
-                    output_dir,
-                    f"{model_name}_{'age' if use_metadata else 'image'}_fold_{fold}_stage_{stage_number}.keras",
-                )
+                if save_checkpoints:
+                    fine_name = (
+                        f"{model_name}_{'age' if use_metadata else 'image'}_"
+                        f"seed_{random_state}_fold_{fold}_stage_{stage_number}.keras"
+                    )
+                else:
+                    fine_name = f".tmp_{uuid.uuid4().hex}_stage_{stage_number}.keras"
+                fine_path = os.path.join(output_dir, fine_name)
 
                 # Recreate the finite validation generator for each fine-tuning
                 # stage because a finite generator is consumed by model.fit().
@@ -426,18 +578,27 @@ def run_cross_validation(
                     save_path=fine_path,
                     class_weight=class_weights,
                 )
-                saved_path = fine_path
+                if save_checkpoints:
+                    saved_path = fine_path
+                elif os.path.isfile(fine_path):
+                    os.remove(fine_path)
         else:
-            saved_path = frozen_path
+            saved_path = frozen_path if save_checkpoints else None
 
         # ---------------------------------------------------------------------
-        # 5. Validation is the ONLY evaluation used during model selection.
+        # 5. Evaluate the outer fold only after training and early stopping.
         # ---------------------------------------------------------------------
-        # Recreate validation generator so evaluation starts at the first
-        # validation record rather than at the generator's previous state.
+        # This outer fold has not influenced optimization or early stopping.
         eval_val_gen = (
-            create_multimodal_generator(
-                val_df,
+            create_age_generator(
+                outer_val_df,
+                batch_size=batch_size,
+                age_col="age_scaled",
+                shuffle=False,
+            )
+            if _is_age_model(model_name)
+            else create_multimodal_generator(
+                outer_val_df,
                 metadata_cols=metadata_cols,
                 batch_size=batch_size,
                 target_size=input_image_shape[:2],
@@ -447,7 +608,7 @@ def run_cross_validation(
             )
             if use_metadata
             else create_image_generator(
-                val_df,
+                outer_val_df,
                 batch_size=batch_size,
                 target_size=input_image_shape[:2],
                 augment=False,
@@ -459,17 +620,26 @@ def run_cross_validation(
         val_result = evaluate_model(
             model=model,
             test_ds=eval_val_gen,
-            y_true=val_df[target_col].values,
-            steps=val_steps,
+            y_true=outer_val_df[target_col].values,
+            steps=math.ceil(len(outer_val_df) / batch_size),
             class_names=CLASS_NAMES,
         )
-        fold_rows.append(metrics_to_row(val_result, fold=fold, model_name=model_name))
+        fold_row = metrics_to_row(
+            val_result, fold=fold, model_name=model_name
+        )
+        fold_row["Seed"] = random_state
+        fold_row["Fold Seed"] = fold_seed
+        fold_row["Inner Train Records"] = len(train_df)
+        fold_row["Inner Validation Records"] = len(val_df)
+        fold_row["Outer Validation Records"] = len(outer_val_df)
+        fold_rows.append(fold_row)
         fold_models.append(saved_path)
 
     results_df = pd.DataFrame(fold_rows)
     _print_summary(
         results_df,
-        f"{model_name.upper()} | {'IMAGE + AGE' if use_metadata else 'IMAGE ONLY'} CV SUMMARY",
+        f"{model_name.upper()} | "
+        f"{'AGE ONLY' if _is_age_model(model_name) else ('IMAGE + AGE' if use_metadata else 'IMAGE ONLY')} CV SUMMARY",
     )
 
     return {
@@ -477,6 +647,277 @@ def run_cross_validation(
         "holdout_df": holdout_df,
         "fold_results": results_df,
         "fold_model_paths": fold_models,
+    }
+
+
+def paired_seed_level_tests(
+    fold_results,
+    model_names,
+    metrics=("Macro F1", "Balanced Accuracy"),
+):
+    """Compare models with paired Wilcoxon tests on per-seed CV means.
+
+    Every model must have scores for the same seeds. Folds are averaged within
+    each seed first, so repeated folds are not treated as independent samples.
+    P-values are Holm-adjusted across all requested model/metric comparisons.
+    """
+    from scipy.stats import wilcoxon
+
+    required_columns = {"Seed", "Fold", "Model", *metrics}
+    missing_columns = required_columns - set(fold_results.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Fold results are missing columns: {sorted(missing_columns)}"
+        )
+
+    model_names = list(model_names)
+    if len(model_names) < 2:
+        raise ValueError("At least two models are required for paired tests.")
+    if len(set(model_names)) != len(model_names):
+        raise ValueError("Model names for paired tests must be unique.")
+    if fold_results.duplicated(["Seed", "Fold", "Model"]).any():
+        raise ValueError("Duplicate seed/fold/model result rows were found.")
+    if fold_results[list(metrics)].isna().any().any():
+        raise ValueError("Missing metric values prevent paired testing.")
+
+    fold_sets = fold_results.groupby(["Seed", "Model"])["Fold"].agg(
+        lambda values: frozenset(values)
+    )
+    expected_groups = {
+        (seed, model_name)
+        for seed in fold_results["Seed"].unique()
+        for model_name in model_names
+    }
+    if set(fold_sets.index) != expected_groups:
+        raise ValueError("Every model must have results for every seed.")
+    for seed in fold_results["Seed"].unique():
+        reference_folds = fold_sets.loc[(seed, model_names[0])]
+        for model_name in model_names[1:]:
+            if fold_sets.loc[(seed, model_name)] != reference_folds:
+                raise ValueError(
+                    f"Models do not share the same outer folds for seed {seed}."
+                )
+
+    records = []
+    expected_seeds = set(fold_results["Seed"].unique())
+    for metric in metrics:
+        seed_means = fold_results.pivot_table(
+            index="Seed",
+            columns="Model",
+            values=metric,
+            aggfunc="mean",
+        )
+        missing_models = set(model_names) - set(seed_means.columns)
+        if missing_models:
+            raise ValueError(
+                f"No {metric!r} results found for models: "
+                f"{sorted(missing_models)}"
+            )
+
+        for model_a, model_b in combinations(model_names, 2):
+            paired = seed_means[[model_a, model_b]].dropna()
+            if len(paired) < 2 or set(paired.index) != expected_seeds:
+                raise ValueError(
+                    f"Every model must have complete paired results for at "
+                    f"least two seeds ({metric}: {model_a} vs {model_b})."
+                )
+            values_a = paired[model_a].to_numpy(dtype=float)
+            values_b = paired[model_b].to_numpy(dtype=float)
+            differences = values_b - values_a
+            if not np.isfinite(differences).all():
+                raise ValueError(f"Non-finite {metric} values prevent testing.")
+
+            if np.allclose(differences, 0.0):
+                statistic, p_value = 0.0, 1.0
+            else:
+                test_result = wilcoxon(
+                    values_a,
+                    values_b,
+                    zero_method="wilcox",
+                    alternative="two-sided",
+                )
+                statistic = float(test_result.statistic)
+                p_value = float(test_result.pvalue)
+
+            records.append(
+                {
+                    "Metric": metric,
+                    "Test": "Wilcoxon signed-rank (two-sided)",
+                    "Model A": model_a,
+                    "Model B": model_b,
+                    "Paired seeds": int(len(paired)),
+                    "Mean A": float(values_a.mean()),
+                    "Mean B": float(values_b.mean()),
+                    "Mean difference (B - A)": float(differences.mean()),
+                    "Median difference (B - A)": float(np.median(differences)),
+                    "B wins": int(np.count_nonzero(differences > 0)),
+                    "Wilcoxon statistic": statistic,
+                    "p-value": p_value,
+                }
+            )
+
+    ordered_indices = sorted(
+        range(len(records)), key=lambda index: records[index]["p-value"]
+    )
+    previous_adjusted = 0.0
+    comparison_count = len(records)
+    for rank, record_index in enumerate(ordered_indices):
+        adjusted = min(
+            1.0,
+            (comparison_count - rank) * records[record_index]["p-value"],
+        )
+        previous_adjusted = max(previous_adjusted, adjusted)
+        records[record_index]["Holm-adjusted p-value"] = previous_adjusted
+
+    return pd.DataFrame(records)
+
+
+def run_seeded_model_comparison(
+    df,
+    preprocess_by_model,
+    model_names=("age", "efficientnet", "resnet50", "densenet121"),
+    seeds=(42, 43, 44, 45, 46),
+    output_dir="artifacts/nested_cv_comparison",
+    n_splits=5,
+    inner_splits=5,
+    batch_size=16,
+    epochs=30,
+    learning_rate=1e-4,
+    fine_tune_stages=(10, 30),
+    fine_tune_epochs=15,
+    fine_tune_learning_rate=1e-5,
+    use_metadata=False,
+    metadata_cols=None,
+    patient_col="ID",
+    target_col="classification_encoded",
+    save_checkpoints=False,
+):
+    """Run nested CV with identical folds, seeds, and fine-tuning for each CNN.
+
+    The 15% holdout remains fixed at ``RANDOM_STATE`` across these runs and is
+    never used in model selection. Outer-fold predictions are the reported
+    evaluation. Fine-tuning uses the same progressive layer schedule and
+    training settings for each architecture.
+    """
+    model_names = tuple(model_names)
+    seeds = tuple(int(seed) for seed in seeds)
+    if len(model_names) < 2 or len(set(model_names)) != len(model_names):
+        raise ValueError("Provide at least two distinct model_names.")
+    unsupported_models = set(model_names) - set(MODEL_INPUT_SHAPES)
+    if unsupported_models:
+        raise ValueError(
+            f"Unsupported models: {sorted(unsupported_models)}. "
+            f"Choose from {list(MODEL_INPUT_SHAPES)}."
+        )
+    if len(seeds) < 2 or len(set(seeds)) != len(seeds):
+        raise ValueError("Provide at least two unique random seeds.")
+    if not fine_tune_stages or any(layer_count <= 0 for layer_count in fine_tune_stages):
+        raise ValueError("fine_tune_stages must contain positive layer counts.")
+    if preprocess_by_model is None:
+        preprocess_by_model = {}
+
+    missing_preprocessors = (
+        set(model_names) - {"age"} - set(preprocess_by_model)
+    )
+    if missing_preprocessors:
+        raise ValueError(
+            f"Missing preprocessors for models: {sorted(missing_preprocessors)}"
+        )
+
+    os.makedirs(output_dir, exist_ok=True)
+    result_frames = []
+    for seed in seeds:
+        for model_name in model_names:
+            model_output_dir = os.path.join(
+                output_dir, f"seed_{seed}", model_name
+            )
+            result = run_cross_validation(
+                df,
+                model_name=model_name,
+                preprocess_input=(
+                    None
+                    if _is_age_model(model_name)
+                    else preprocess_by_model[model_name]
+                ),
+                patient_col=patient_col,
+                target_col=target_col,
+                n_splits=n_splits,
+                inner_splits=inner_splits,
+                random_state=seed,
+                batch_size=batch_size,
+                epochs=epochs,
+                learning_rate=learning_rate,
+                use_metadata=use_metadata,
+                metadata_cols=metadata_cols,
+                output_dir=model_output_dir,
+                fine_tune=True,
+                fine_tune_stages=list(fine_tune_stages),
+                fine_tune_epochs=fine_tune_epochs,
+                fine_tune_learning_rate=fine_tune_learning_rate,
+                save_checkpoints=save_checkpoints,
+            )
+            result_frames.append(result["fold_results"])
+
+    fold_results = pd.concat(result_frames, ignore_index=True)
+    summary_metrics = ("Macro F1", "Balanced Accuracy", "Accuracy")
+    summary = fold_results.groupby("Model")[list(summary_metrics)].agg(
+        ["mean", "std"]
+    )
+    summary.columns = [
+        f"{metric} {statistic}" for metric, statistic in summary.columns
+    ]
+    summary.to_csv(os.path.join(output_dir, "nested_cv_summary.csv"))
+    fold_results.to_csv(
+        os.path.join(output_dir, "nested_cv_fold_metrics.csv"), index=False
+    )
+
+    paired_tests = paired_seed_level_tests(
+        fold_results,
+        model_names=model_names,
+    )
+    paired_tests.to_csv(
+        os.path.join(output_dir, "nested_cv_paired_tests.csv"), index=False
+    )
+    print("\nSeed-level paired Wilcoxon tests (Holm-adjusted):")
+    print(paired_tests.to_string(index=False))
+
+    config = {
+        "model_names": list(model_names),
+        "seeds": list(seeds),
+        "outer_splits": n_splits,
+        "inner_splits": inner_splits,
+        "fine_tuning": {
+            "enabled": True,
+            "trainable_layer_stages": list(fine_tune_stages),
+            "epochs_per_stage": fine_tune_epochs,
+            "learning_rate": fine_tune_learning_rate,
+        },
+        "loss": "SparseCategoricalFocalLoss(gamma=2.0) with inner-train class weights",
+        "early_stopping": {
+            "monitor": "val_loss",
+            "patience": 7,
+            "restore_best_weights": True,
+            "validation_partition": "patient-grouped inner split",
+        },
+        "fold_seed_strategy": "seed * 1009 + 1-based outer fold",
+        "frozen_epochs": epochs,
+        "frozen_learning_rate": learning_rate,
+        "batch_size": batch_size,
+        "fixed_holdout_random_state": RANDOM_STATE,
+        "save_checkpoints": save_checkpoints,
+    }
+    with open(
+        os.path.join(output_dir, "nested_cv_config.json"),
+        "w",
+        encoding="utf-8",
+    ) as config_file:
+        json.dump(config, config_file, indent=2)
+
+    return {
+        "fold_results": fold_results,
+        "summary": summary,
+        "paired_tests": paired_tests,
+        "config": config,
     }
 
 
@@ -489,6 +930,11 @@ def evaluate_holdout_once(
     metadata_cols=None,
     class_names=CLASS_NAMES,
     model_name="efficientnet",
+    patient_col="ID",
+    source_col="data_origin",
+    n_bootstrap=2000,
+    diagnostics_random_state=42,
+    diagnostics_output_dir="artifacts/holdout_diagnostics",
 ):
     """
     Evaluate the untouched holdout exactly once.
@@ -496,6 +942,14 @@ def evaluate_holdout_once(
     This function must only be called after architecture/model configuration has
     already been selected using development-data cross-validation.
     """
+    required_columns = {patient_col, source_col, "classification_encoded"}
+    missing_columns = required_columns - set(holdout_df.columns)
+    if missing_columns:
+        raise ValueError(
+            "Holdout diagnostics require columns that are missing: "
+            f"{sorted(missing_columns)}"
+        )
+
     input_image_shape = get_input_image_shape(model_name)
 
     holdout_gen = _build_test_generator(
@@ -517,6 +971,45 @@ def evaluate_holdout_once(
         class_names=class_names,
     )
 
+    if len(result["y_true"]) != len(holdout_df):
+        raise RuntimeError(
+            "Holdout inference did not produce one prediction per record; "
+            "diagnostics were not computed."
+        )
+    diagnostics = evaluate_holdout_diagnostics(
+        y_true=result["y_true"],
+        y_prob=result["y_pred_probs"],
+        source_labels=holdout_df[source_col].to_numpy(),
+        patient_ids=holdout_df[patient_col].to_numpy(),
+        class_names=class_names,
+        n_bootstrap=n_bootstrap,
+        random_state=diagnostics_random_state,
+    )
+    result["advanced_diagnostics"] = diagnostics
+    if diagnostics_output_dir is not None:
+        export_holdout_diagnostics(diagnostics, diagnostics_output_dir)
+
+    print("\n--- Holdout diagnostics by source ---")
+    for scope, scope_result in diagnostics["scopes"].items():
+        metrics = scope_result["metrics"]
+        print(
+            f"{scope}: records={scope_result['records']}, "
+            f"patients={scope_result['patients']}, "
+            f"macro-F1={metrics['macro_f1']:.4f}, "
+            f"balanced-accuracy="
+            f"{metrics['balanced_accuracy'] if metrics['balanced_accuracy'] is not None else 'NA'}, "
+            f"ECE={metrics['top_label_ece']:.4f}, "
+            f"Brier={metrics['multiclass_brier']:.4f}, "
+            f"macro-ROC-AUC="
+            f"{metrics['macro_roc_auc_ovr'] if metrics['macro_roc_auc_ovr'] is not None else 'NA'}, "
+            f"macro-AP="
+            f"{metrics['macro_average_precision_ovr'] if metrics['macro_average_precision_ovr'] is not None else 'NA'}"
+        )
+        print("Confusion matrix:")
+        print(scope_result["confusion_matrix"])
+
+    if diagnostics_output_dir is not None:
+        print(f"Diagnostic files written to: {diagnostics_output_dir}")
     print("\n*** FINAL HOLDOUT EVALUATION COMPLETED ONCE ***")
     return result
 
@@ -546,6 +1039,9 @@ def train_final_on_development(
     train_df = development_df.copy().reset_index(drop=True)
     input_image_shape = get_input_image_shape(model_name)
 
+    if _is_age_model(model_name):
+        use_metadata = True
+        metadata_cols = ["age_scaled"]
     if use_metadata:
         # For the final model, fit the age scaler on ALL development records.
         train_df, _ = scale_age_feature(
@@ -561,15 +1057,23 @@ def train_final_on_development(
 
     class_weights = calculate_class_weights(train_df, "classification_encoded")
 
-    train_gen, _ = _build_generators(
-        train_df,
-        train_df,
-        preprocess_input,
-        batch_size,
-        target_size=input_image_shape[:2],
-        use_metadata=use_metadata,
-        metadata_cols=metadata_cols,
-    )
+    if _is_age_model(model_name):
+        train_gen = create_age_generator(
+            train_df,
+            batch_size=batch_size,
+            age_col="age_scaled",
+            shuffle=True,
+        )
+    else:
+        train_gen, _ = _build_generators(
+            train_df,
+            train_df,
+            preprocess_input,
+            batch_size,
+            target_size=input_image_shape[:2],
+            use_metadata=use_metadata,
+            metadata_cols=metadata_cols,
+        )
 
     model = build_model(
         model_name=model_name,
@@ -598,7 +1102,7 @@ def train_final_on_development(
     )
 
 
-    if fine_tune:
+    if fine_tune and not _is_age_model(model_name):
         # Apply the same progressive fine-tuning schedule selected during CV.
         stages = fine_tune_stages or [fine_tune_layers]
         for stage_number, trainable_layers in enumerate(stages, start=1):
