@@ -413,13 +413,34 @@ def create_multimodal_generator(
     augment=False,
     preprocess_fn=None,
     shuffle=False,
+    origin_categories=None,
 ):
-    """Finite generator for the final FUNDUS IMAGE + AGE ablation."""
+    """Multimodal generator supporting numeric features and optional data_origin."""
     if not metadata_cols:
         raise ValueError("metadata_cols must contain at least one feature.")
 
     df_copy = df.copy().reset_index(drop=True)
-    metadata = df_copy[metadata_cols].astype(np.float32).values
+
+    # Separate numeric columns from categorical columns (like 'data_origin')
+    numeric_cols = [c for c in metadata_cols if pd.api.types.is_numeric_dtype(df_copy[c])]
+    cat_cols = [c for c in metadata_cols if c not in numeric_cols]
+
+    meta_parts = []
+
+    if numeric_cols:
+        meta_parts.append(df_copy[numeric_cols].astype(np.float32).values)
+
+    if cat_cols:
+        for col in cat_cols:
+            if col == "data_origin" and origin_categories is not None:
+                # Enforce consistent column order across train/val/test
+                cat_series = pd.Categorical(df_copy[col], categories=origin_categories)
+                dummies = pd.get_dummies(cat_series, prefix=col, dtype=np.float32)
+            else:
+                dummies = pd.get_dummies(df_copy[col], prefix=col, dtype=np.float32)
+            meta_parts.append(dummies.values)
+
+    metadata = np.hstack(meta_parts).astype(np.float32)
     indices = np.arange(len(df_copy))
 
     while True:
