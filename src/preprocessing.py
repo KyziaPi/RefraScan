@@ -13,6 +13,17 @@ from sklearn.utils import class_weight
 
 CLASS_NAMES = ["Emmetropia", "Myopia", "Hyperopia"]
 CLASS_MAPPING = {"Emmetropia": 0, "Myopia": 1, "Hyperopia": 2}
+IMAGE_HARMONIZATION_METHODS = (
+    "none",
+    "fov",
+    "fov_graham",
+    "fov_clahe",
+    "fov_graham_clahe",
+)
+IMAGE_SOURCE_CAMERAS = {
+    "AUF-MC": {"camera": "Topcon NW500", "nominal_fov_percent": 50},
+    "PAPILA": {"camera": "Topcon TRC-NW400", "nominal_fov_percent": 30},
+}
 
 # Refractive measurements are intentionally excluded from every model input.
 TARGET_DERIVED_COLUMNS = {
@@ -307,15 +318,129 @@ def majority_class_baseline(df, target_col="classification_encoded"):
     }
 
 
-def load_and_preprocess_image(img_path, target_size):
-    """Load an RGB fundus image and resize it with preserved aspect ratio."""
+def crop_fundus_fov(image):
+    """Crop the detected fundus field to a centered, standardized circle."""
+    image = np.asarray(image)
+    if image.ndim != 3 or image.shape[2] != 3 or not image.size:
+        raise ValueError("Expected a non-empty RGB fundus image.")
+    if image.dtype != np.uint8:
+        image = np.clip(image, 0, 255).astype(np.uint8)
+
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    otsu_threshold, _ = cv2.threshold(
+        gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    foreground = cv2.threshold(
+        gray, max(5, otsu_threshold), 255, cv2.THRESH_BINARY
+    )[1]
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    foreground = cv2.morphologyEx(foreground, cv2.MORPH_CLOSE, kernel)
+    contours = cv2.findContours(
+        foreground, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )[-2]
+    if not contours:
+        raise ValueError("Could not detect a fundus field-of-view contour.")
+
+    contour = max(contours, key=cv2.contourArea)
+    image_area = image.shape[0] * image.shape[1]
+    if cv2.contourArea(contour) < image_area * 0.05:
+        raise ValueError(
+            "Detected FOV is too small to trust; inspect the source image."
+        )
+
+    (center_x, center_y), radius = cv2.minEnclosingCircle(contour)
+    if radius < min(image.shape[:2]) * 0.1:
+        raise ValueError(
+            "Detected FOV radius is too small to trust; inspect the source image."
+        )
+
+    side = max(1, int(np.ceil(radius * 2.0)))
+    left = int(np.floor(center_x - side / 2.0))
+    top = int(np.floor(center_y - side / 2.0))
+    cropped = np.zeros((side, side, 3), dtype=np.uint8)
+
+    source_left = max(0, left)
+    source_top = max(0, top)
+    source_right = min(image.shape[1], left + side)
+    source_bottom = min(image.shape[0], top + side)
+    target_left = source_left - left
+    target_top = source_top - top
+    cropped[
+        target_top : target_top + source_bottom - source_top,
+        target_left : target_left + source_right - source_left,
+    ] = image[source_top:source_bottom, source_left:source_right]
+
+    mask = np.zeros((side, side), dtype=np.uint8)
+    cv2.circle(
+        mask,
+        (side // 2, side // 2),
+        max(1, side // 2 - 1),
+        255,
+        thickness=-1,
+    )
+    cropped[mask == 0] = 0
+    return cropped
+
+
+def _mask_standardized_fov(image):
+    mask = np.zeros(image.shape[:2], dtype=np.uint8)
+    side = min(image.shape[:2])
+    cv2.circle(
+        mask,
+        (image.shape[1] // 2, image.shape[0] // 2),
+        max(1, side // 2 - 1),
+        255,
+        thickness=-1,
+    )
+    image[mask == 0] = 0
+    return image
+
+
+def apply_fundus_harmonization(image, method="none"):
+    """Apply the selected FOV and illumination-normalization ablation."""
+    if method not in IMAGE_HARMONIZATION_METHODS:
+        raise ValueError(
+            f"Unknown image harmonization method {method!r}; choose from "
+            f"{IMAGE_HARMONIZATION_METHODS}."
+        )
+    if method == "none":
+        return image
+
+    image = crop_fundus_fov(image)
+    if method in ("fov_graham", "fov_graham_clahe"):
+        float_image = image.astype(np.float32)
+        blurred = cv2.GaussianBlur(
+            float_image, (0, 0), sigmaX=10, sigmaY=10
+        )
+        image = np.clip(
+            4.0 * float_image - 4.0 * blurred + 128.0,
+            0,
+            255,
+        ).astype(np.uint8)
+
+    if method in ("fov_clahe", "fov_graham_clahe"):
+        lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB)
+        lab[:, :, 0] = cv2.createCLAHE(
+            clipLimit=2.0, tileGridSize=(8, 8)
+        ).apply(lab[:, :, 0])
+        image = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+
+    return _mask_standardized_fov(image)
+
+
+def load_and_preprocess_image(img_path, target_size, harmonization="none"):
+    """Harmonize before resize; keep legacy aspect-ratio padding for raw input."""
     img = cv2.imread(img_path)
     if img is None:
         raise FileNotFoundError(f"Image not found at path: {img_path}")
 
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    img = apply_fundus_harmonization(img, method=harmonization)
     h, w = img.shape[:2]
     th, tw = target_size
+    if harmonization != "none":
+        return cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA)
+
     scale = min(tw / w, th / h)
     nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
 
@@ -368,6 +493,7 @@ def create_image_generator(
     augment=False,
     preprocess_fn=None,
     shuffle=False,
+    harmonization="none",
 ):
     """
     Create a finite deterministic generator for validation/test and a shuffled
@@ -392,7 +518,11 @@ def create_image_generator(
 
             for idx in batch_indices:
                 row = df_copy.iloc[idx]
-                img = load_and_preprocess_image(row["full_path"], target_size)
+                img = load_and_preprocess_image(
+                    row["full_path"],
+                    target_size,
+                    harmonization=harmonization,
+                )
 
                 if augment:
                     img = augment_image(img)
@@ -414,6 +544,7 @@ def create_multimodal_generator(
     preprocess_fn=None,
     shuffle=False,
     origin_categories=None,
+    harmonization="none",
 ):
     """Multimodal generator supporting numeric features and optional data_origin."""
     if not metadata_cols:
@@ -455,7 +586,11 @@ def create_multimodal_generator(
 
             for idx in batch_indices:
                 row = df_copy.iloc[idx]
-                img = load_and_preprocess_image(row["full_path"], target_size)
+                img = load_and_preprocess_image(
+                    row["full_path"],
+                    target_size,
+                    harmonization=harmonization,
+                )
                 if augment:
                     img = augment_image(img)
                 if preprocess_fn is not None:

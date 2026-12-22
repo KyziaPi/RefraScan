@@ -13,6 +13,8 @@ from sklearn.model_selection import StratifiedGroupKFold, GroupShuffleSplit
 
 from src.preprocessing import (
     CLASS_NAMES,
+    IMAGE_SOURCE_CAMERAS,
+    IMAGE_HARMONIZATION_METHODS,
     calculate_class_weights,
     create_age_generator,
     create_image_generator,
@@ -233,6 +235,7 @@ def _build_generators(
     target_size,
     use_metadata=False,
     metadata_cols=None,
+    image_harmonization="fov_clahe",
 ):
     """Build training and validation generators using identical image rules."""
     if use_metadata and metadata_cols == ["age_scaled"]:
@@ -257,6 +260,7 @@ def _build_generators(
             augment=True,
             preprocess_fn=preprocess_input,
             shuffle=True,
+            harmonization=image_harmonization,
         )
         val_gen = create_multimodal_generator(
             val_df,
@@ -266,6 +270,7 @@ def _build_generators(
             augment=False,
             preprocess_fn=preprocess_input,
             shuffle=False,
+            harmonization=image_harmonization,
         )
     else:
         train_gen = create_image_generator(
@@ -275,6 +280,7 @@ def _build_generators(
             augment=True,
             preprocess_fn=preprocess_input,
             shuffle=True,
+            harmonization=image_harmonization,
         )
         val_gen = create_image_generator(
             val_df,
@@ -283,6 +289,7 @@ def _build_generators(
             augment=False,
             preprocess_fn=preprocess_input,
             shuffle=False,
+            harmonization=image_harmonization,
         )
 
     return train_gen, val_gen
@@ -295,6 +302,7 @@ def _build_test_generator(
     target_size,
     use_metadata=False,
     metadata_cols=None,
+    image_harmonization="fov_clahe",
 ):
     """Create a deterministic holdout generator for the final evaluation only."""
     if use_metadata and metadata_cols == ["age_scaled"]:
@@ -313,6 +321,7 @@ def _build_test_generator(
             augment=False,
             preprocess_fn=preprocess_input,
             shuffle=False,
+            harmonization=image_harmonization,
         )
 
     return create_image_generator(
@@ -322,6 +331,7 @@ def _build_test_generator(
         augment=False,
         preprocess_fn=preprocess_input,
         shuffle=False,
+        harmonization=image_harmonization,
     )
 
 
@@ -359,6 +369,7 @@ def run_cross_validation(
     save_checkpoints=True,
     inner_splits=5,
     random_state=RANDOM_STATE,
+    image_harmonization="fov_clahe",
 ):
     """
     Run patient-grouped nested cross-validation on development data.
@@ -371,6 +382,11 @@ def run_cross_validation(
         raise ValueError("A backbone-specific preprocess_input function is required.")
     if inner_splits < 2:
         raise ValueError("inner_splits must be at least 2.")
+    if image_harmonization not in IMAGE_HARMONIZATION_METHODS:
+        raise ValueError(
+            f"Unknown image_harmonization {image_harmonization!r}; choose from "
+            f"{IMAGE_HARMONIZATION_METHODS}."
+        )
 
     input_image_shape = get_input_image_shape(model_name)
 
@@ -486,6 +502,7 @@ def run_cross_validation(
             target_size=input_image_shape[:2],
             use_metadata=use_metadata,
             metadata_cols=metadata_cols,
+            image_harmonization=image_harmonization,
         )
 
         train_steps = math.ceil(len(train_df) / batch_size)
@@ -565,6 +582,7 @@ def run_cross_validation(
                     target_size=input_image_shape[:2],
                     use_metadata=use_metadata,
                     metadata_cols=metadata_cols,
+                    image_harmonization=image_harmonization,
                 )
 
                 train_model(
@@ -605,6 +623,7 @@ def run_cross_validation(
                 augment=False,
                 preprocess_fn=preprocess_input,
                 shuffle=False,
+                harmonization=image_harmonization,
             )
             if use_metadata
             else create_image_generator(
@@ -614,6 +633,7 @@ def run_cross_validation(
                 augment=False,
                 preprocess_fn=preprocess_input,
                 shuffle=False,
+                harmonization=image_harmonization,
             )
         )
 
@@ -632,6 +652,7 @@ def run_cross_validation(
         fold_row["Inner Train Records"] = len(train_df)
         fold_row["Inner Validation Records"] = len(val_df)
         fold_row["Outer Validation Records"] = len(outer_val_df)
+        fold_row["Image Harmonization"] = image_harmonization
         fold_rows.append(fold_row)
         fold_models.append(saved_path)
 
@@ -791,6 +812,7 @@ def run_seeded_model_comparison(
     patient_col="ID",
     target_col="classification_encoded",
     save_checkpoints=False,
+    image_harmonization="fov_clahe",
 ):
     """Run nested CV with identical folds, seeds, and fine-tuning for each CNN.
 
@@ -813,6 +835,11 @@ def run_seeded_model_comparison(
         raise ValueError("Provide at least two unique random seeds.")
     if not fine_tune_stages or any(layer_count <= 0 for layer_count in fine_tune_stages):
         raise ValueError("fine_tune_stages must contain positive layer counts.")
+    if image_harmonization not in IMAGE_HARMONIZATION_METHODS:
+        raise ValueError(
+            f"Unknown image_harmonization {image_harmonization!r}; choose from "
+            f"{IMAGE_HARMONIZATION_METHODS}."
+        )
     if preprocess_by_model is None:
         preprocess_by_model = {}
 
@@ -855,6 +882,7 @@ def run_seeded_model_comparison(
                 fine_tune_epochs=fine_tune_epochs,
                 fine_tune_learning_rate=fine_tune_learning_rate,
                 save_checkpoints=save_checkpoints,
+                image_harmonization=image_harmonization,
             )
             result_frames.append(result["fold_results"])
 
@@ -903,6 +931,8 @@ def run_seeded_model_comparison(
         "frozen_epochs": epochs,
         "frozen_learning_rate": learning_rate,
         "batch_size": batch_size,
+        "image_harmonization": image_harmonization,
+        "source_camera_mapping": IMAGE_SOURCE_CAMERAS,
         "fixed_holdout_random_state": RANDOM_STATE,
         "save_checkpoints": save_checkpoints,
     }
@@ -935,6 +965,7 @@ def evaluate_holdout_once(
     n_bootstrap=2000,
     diagnostics_random_state=42,
     diagnostics_output_dir="artifacts/holdout_diagnostics",
+    image_harmonization="fov_clahe",
 ):
     """
     Evaluate the untouched holdout exactly once.
@@ -959,6 +990,7 @@ def evaluate_holdout_once(
         target_size=input_image_shape[:2],
         use_metadata=use_metadata,
         metadata_cols=metadata_cols,
+        image_harmonization=image_harmonization,
     )
     
     holdout_steps = math.ceil(len(holdout_df) / batch_size)
@@ -1029,6 +1061,7 @@ def train_final_on_development(
     fine_tune_epochs=15,
     fine_tune_learning_rate=1e-5,
     fine_tune_stages=None,
+    image_harmonization="fov_clahe",
 ):
     """
     Train the selected final configuration on all 85% development data.
@@ -1037,6 +1070,11 @@ def train_final_on_development(
     single final holdout evaluation.
     """
     train_df = development_df.copy().reset_index(drop=True)
+    if image_harmonization not in IMAGE_HARMONIZATION_METHODS:
+        raise ValueError(
+            f"Unknown image_harmonization {image_harmonization!r}; choose from "
+            f"{IMAGE_HARMONIZATION_METHODS}."
+        )
     input_image_shape = get_input_image_shape(model_name)
 
     if _is_age_model(model_name):
@@ -1073,6 +1111,7 @@ def train_final_on_development(
             target_size=input_image_shape[:2],
             use_metadata=use_metadata,
             metadata_cols=metadata_cols,
+            image_harmonization=image_harmonization,
         )
 
     model = build_model(

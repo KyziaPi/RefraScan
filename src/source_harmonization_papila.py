@@ -1,7 +1,11 @@
-"""Run a grouped source-ID probe and a PAPILA-only classification benchmark.
+"""Run camera-harmonization probes and a PAPILA-only classification benchmark.
 
 Run from the repository root with:
     python -m src.source_harmonization_papila --csv PATH --image-dir PATH
+
+The source probe compares raw images against FOV-only, Graham, CLAHE, and
+combined FOV/illumination variants before resizing. Source labels are mapped
+to the dataset camera metadata documented below.
 """
 
 import argparse
@@ -33,43 +37,17 @@ def normalize_source_name(value):
     raise ValueError(f"Unrecognized data source: {value!r}")
 
 
-def harmonize_fundus_image(image):
-    """Crop the largest visible FOV to a circle and apply LAB luminance CLAHE."""
-    import cv2
-    import numpy as np
+def _source_camera_mapping():
+    from src.preprocessing import IMAGE_SOURCE_CAMERAS
 
-    if image is None or image.ndim != 3 or image.shape[2] != 3:
-        raise ValueError("Expected a non-empty RGB image with three channels.")
+    return IMAGE_SOURCE_CAMERAS
 
-    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
-    _, foreground = cv2.threshold(
-        gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-    )
-    contours = cv2.findContours(
-        foreground, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-    )[-2]
 
-    if contours:
-        x, y, width, height = cv2.boundingRect(
-            max(contours, key=cv2.contourArea)
-        )
-        if width > 0 and height > 0:
-            center = (x + width / 2.0, y + height / 2.0)
-            side = max(width, height)
-            image = cv2.getRectSubPix(image, (side, side), center)
+def harmonize_fundus_image(image, method="fov_clahe"):
+    """Compatibility wrapper for shared FOV/illumination preprocessing."""
+    from src.preprocessing import apply_fundus_harmonization
 
-    side = min(image.shape[:2])
-    image = cv2.resize(image, (side, side), interpolation=cv2.INTER_AREA)
-    mask = np.zeros((side, side), dtype=np.uint8)
-    cv2.circle(mask, (side // 2, side // 2), max(1, side // 2), 255, -1)
-
-    lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB)
-    lab[:, :, 0] = cv2.createCLAHE(
-        clipLimit=2.0, tileGridSize=(8, 8)
-    ).apply(lab[:, :, 0])
-    harmonized = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
-    harmonized[mask == 0] = 0
-    return harmonized
+    return apply_fundus_harmonization(image, method=method)
 
 
 def make_source_probe_split(
@@ -79,7 +57,7 @@ def make_source_probe_split(
     test_size=0.2,
     random_state=42,
 ):
-    """Make one source-balanced, patient-grouped train/test partition."""
+    """Make one patient-grouped source-ID train/test partition."""
     import numpy as np
     from sklearn.model_selection import GroupShuffleSplit
 
@@ -170,43 +148,27 @@ def make_papila_splits(
     return splits
 
 
-def _resize_with_padding(image, target_size):
-    import cv2
+def _extract_probe_features(
+    df,
+    feature_model,
+    preprocess_input,
+    harmonization,
+    batch_size,
+):
     import numpy as np
-
-    target_height, target_width = target_size
-    height, width = image.shape[:2]
-    scale = min(target_width / width, target_height / height)
-    resized_width = max(1, int(width * scale))
-    resized_height = max(1, int(height * scale))
-    resized = cv2.resize(
-        image, (resized_width, resized_height), interpolation=cv2.INTER_AREA
-    )
-    canvas = np.zeros((target_height, target_width, 3), dtype=np.uint8)
-    top = (target_height - resized_height) // 2
-    left = (target_width - resized_width) // 2
-    canvas[top : top + resized_height, left : left + resized_width] = resized
-    return canvas
-
-
-def _extract_probe_features(df, feature_model, preprocess_input, harmonize, batch_size):
-    import cv2
-    import numpy as np
+    from src.preprocessing import load_and_preprocess_image
 
     features = []
     image_paths = df["full_path"].tolist()
     for start in range(0, len(image_paths), batch_size):
-        batch = []
-        for image_path in image_paths[start : start + batch_size]:
-            image = cv2.imread(image_path)
-            if image is None:
-                raise FileNotFoundError(f"Could not read fundus image: {image_path}")
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            if harmonize:
-                image = harmonize_fundus_image(image)
-            image = _resize_with_padding(image, PROBE_IMAGE_SIZE)
-            batch.append(image)
-
+        batch = [
+            load_and_preprocess_image(
+                image_path,
+                PROBE_IMAGE_SIZE,
+                harmonization=harmonization,
+            )
+            for image_path in image_paths[start : start + batch_size]
+        ]
         model_input = preprocess_input(np.asarray(batch, dtype=np.float32))
         features.append(feature_model.predict(model_input, verbose=0))
     return np.concatenate(features, axis=0)
@@ -236,7 +198,10 @@ def run_source_probe(df, output_dir, batch_size, random_state):
     )
     from tensorflow.keras.applications import ResNet50
     from tensorflow.keras.applications.resnet50 import preprocess_input
+    from src.preprocessing import IMAGE_HARMONIZATION_METHODS
 
+    source_camera_mapping = _source_camera_mapping()
+    os.makedirs(output_dir, exist_ok=True)
     train_idx, test_idx, labels = make_source_probe_split(
         df, random_state=random_state
     )
@@ -252,13 +217,17 @@ def run_source_probe(df, output_dir, batch_size, random_state):
             "image_path": df.iloc[test_idx]["full_path"].to_numpy(),
             "patient_id": df.iloc[test_idx]["ID"].to_numpy(),
             "source_true": labels[test_idx],
+            "camera_true": [
+                source_camera_mapping[source]["camera"]
+                for source in labels[test_idx]
+            ],
         }
     )
 
-    for mode, use_harmonization in (("raw", False), ("harmonized", True)):
-        print(f"Extracting {mode} source-probe features...")
+    for mode in IMAGE_HARMONIZATION_METHODS:
+        print(f"Extracting source-probe features with {mode}...")
         features = _extract_probe_features(
-            df, feature_model, preprocess_input, use_harmonization, batch_size
+            df, feature_model, preprocess_input, mode, batch_size
         )
         classifier = LogisticRegression(max_iter=2000)
         classifier.fit(features[train_idx], labels[train_idx])
@@ -301,15 +270,17 @@ def run_source_probe(df, output_dir, batch_size, random_state):
         predictions[f"{mode}_predicted"] = predicted
         predictions[f"{mode}_papila_probability"] = probabilities
 
-    for metric_name in (
-        "accuracy",
-        "balanced_accuracy",
-        "macro_f1",
-        "roc_auc_papila",
-    ):
-        rows[1][f"{metric_name}_change_vs_raw"] = (
-            rows[1][metric_name] - rows[0][metric_name]
-        )
+    raw_metrics = rows[0]
+    for row in rows[1:]:
+        for metric_name in (
+            "accuracy",
+            "balanced_accuracy",
+            "macro_f1",
+            "roc_auc_papila",
+        ):
+            row[f"{metric_name}_change_vs_raw"] = (
+                row[metric_name] - raw_metrics[metric_name]
+            )
 
     pd.DataFrame(rows).to_csv(
         os.path.join(output_dir, "source_probe_metrics.csv"), index=False
@@ -322,7 +293,19 @@ def run_source_probe(df, output_dir, batch_size, random_state):
         "w",
         encoding="utf-8",
     ) as output_file:
-        json.dump(rows, output_file, indent=2, default=_json_default)
+        json.dump(
+            {
+                "camera_mapping": source_camera_mapping,
+                "probe_target_definition": (
+                    "Dataset source labels are used as camera labels; "
+                    "source and camera are confounded in this dataset."
+                ),
+                "metrics": rows,
+            },
+            output_file,
+            indent=2,
+            default=_json_default,
+        )
     return rows
 
 
@@ -333,6 +316,7 @@ def run_papila_benchmark(
     batch_size,
     epochs,
     random_state,
+    image_harmonization="fov_clahe",
 ):
     import numpy as np
     import pandas as pd
@@ -342,14 +326,21 @@ def run_papila_benchmark(
     from src.models import build_model
     from src.preprocessing import (
         CLASS_NAMES,
+        IMAGE_HARMONIZATION_METHODS,
         calculate_class_weights,
         create_image_generator,
     )
     from src.train import train_model
 
+    os.makedirs(output_dir, exist_ok=True)
     tf.keras.utils.set_random_seed(random_state)
     random.seed(random_state)
     np.random.seed(random_state)
+    if image_harmonization not in IMAGE_HARMONIZATION_METHODS:
+        raise ValueError(
+            f"Unknown image_harmonization {image_harmonization!r}; choose from "
+            f"{IMAGE_HARMONIZATION_METHODS}."
+        )
 
     splits = make_papila_splits(papila_df, random_state=random_state)
     split_frames = {
@@ -375,6 +366,7 @@ def run_papila_benchmark(
         augment=True,
         preprocess_fn=preprocess_input,
         shuffle=True,
+        harmonization=image_harmonization,
     )
     val_generator = create_image_generator(
         val_df,
@@ -382,6 +374,7 @@ def run_papila_benchmark(
         target_size=input_shape[:2],
         preprocess_fn=preprocess_input,
         shuffle=False,
+        harmonization=image_harmonization,
     )
     model = build_model(
         model_name=model_name,
@@ -408,6 +401,7 @@ def run_papila_benchmark(
         target_size=input_shape[:2],
         preprocess_fn=preprocess_input,
         shuffle=False,
+        harmonization=image_harmonization,
     )
     result = evaluate_model(
         model=model,
@@ -456,6 +450,8 @@ def run_papila_benchmark(
     report = {
         "model": model_name,
         "random_state": random_state,
+        "image_harmonization": image_harmonization,
+        "papila_camera": _source_camera_mapping()["PAPILA"],
         "model_path": model_path,
         "splits": split_summary,
         "metrics": report_metrics,
@@ -513,6 +509,7 @@ def run_experiment(args):
         args.batch_size,
         args.epochs,
         args.random_state,
+        image_harmonization=args.harmonization,
     )
 
     print("\nSource-probe metrics:")
@@ -526,8 +523,8 @@ def run_experiment(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=(
-            "Compare raw vs FOV-cropped/CLAHE source-ID probes, then train and "
-            "evaluate a patient-grouped PAPILA-only three-class benchmark."
+            "Compare raw, FOV, Graham, and CLAHE source-ID probes, then train "
+            "a patient-grouped PAPILA-only benchmark."
         )
     )
     parser.add_argument(
@@ -545,6 +542,14 @@ def main(argv=None):
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--random-state", type=int, default=42)
+    from src.preprocessing import IMAGE_HARMONIZATION_METHODS
+
+    parser.add_argument(
+        "--harmonization",
+        choices=IMAGE_HARMONIZATION_METHODS,
+        default="fov_clahe",
+        help="Preprocessing variant used for the PAPILA classifier benchmark.",
+    )
     args = parser.parse_args(argv)
     if args.batch_size < 1:
         parser.error("--batch-size must be at least 1")
