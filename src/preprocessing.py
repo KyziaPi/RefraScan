@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from sklearn.preprocessing import MinMaxScaler
+from sklearn.model_selection import train_test_split
 from sklearn.utils import class_weight
 
 
@@ -446,6 +447,54 @@ def create_multimodal_generator(
                 np.asarray(images, dtype=np.float32),
                 np.asarray(meta_batch, dtype=np.float32),
             ), np.asarray(labels, dtype=np.int32)
+            
+
+def split_data_by_patient(df, patient_col='ID', target_col='classification_encoded', test_size=0.30, val_ratio=0.50, random_state=42):
+    """
+    Splits a DataFrame by patient ID using stratified sampling to prevent data leakage 
+    across bilateral eye samples while maintaining class balance.
+
+    Parameters:
+      df (pd.DataFrame): The input DataFrame.
+      patient_col (str): Column name containing patient IDs.
+      target_col (str): Column name containing target classification labels.
+      test_size (float): Fraction of patients for temp split (Val + Test). Default 0.30 (70% Train).
+      val_ratio (float): Fraction of temp split assigned to Val vs Test. Default 0.50 (15% Val, 15% Test).
+      random_state (int): Seed for reproducibility.
+
+    Returns:
+      train_df, val_df, test_df (tuple of pd.DataFrame): DataFrames for train, val, and test splits.
+    """
+    df = df.copy()
+
+    # Get primary classification label per unique patient ID for stratification
+    patient_classes = df.groupby(patient_col)[target_col].first()
+    unique_ids = patient_classes.index.values
+    unique_labels = patient_classes.values
+
+    # 1. First split: Train vs Temp (Val + Test)
+    train_ids, temp_ids, _, temp_labels = train_test_split(
+        unique_ids,
+        unique_labels,
+        test_size=test_size,
+        stratify=unique_labels,
+        random_state=random_state
+    )
+
+    # 2. Second split: Temp into Val and Test
+    val_ids, test_ids = train_test_split(
+        temp_ids,
+        test_size=val_ratio,
+        stratify=temp_labels,
+        random_state=random_state
+    )
+
+    # 3. Filter full dataset by patient IDs to preserve all eye images without leakage
+    train_df = df[df[patient_col].isin(train_ids)].copy().reset_index(drop=True)
+    val_df = df[df[patient_col].isin(val_ids)].copy().reset_index(drop=True)
+    test_df = df[df[patient_col].isin(test_ids)].copy().reset_index(drop=True)
+
+    return train_df, val_df, test_df
 
 
 def create_age_generator(
