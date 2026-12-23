@@ -1,0 +1,2 @@
+Fold,Model,Accuracy,Balanced Accuracy,Macro Precision,Macro Recall,Macro F1,Emmetropia Precision,Emmetropia Recall,Emmetropia F1,Myopia Precision,Myopia Recall,Myopia F1,Hyperopia Precision,Hyperopia Recall,Hyperopia F1,Seed,Fold Seed,Inner Train Records,Inner Validation Records,Outer Validation Records,Image Harmonization
+1,densenet121,0.650887573964497,0.5753968253968254,0.5555295429208472,0.5753968253968254,0.5464367816091954,0.34615384615384615,0.6428571428571429,0.45,0.8804347826086957,0.75,0.81,0.44,0.3333333333333333,0.3793103448275862,43,43388,555,139,169,none
