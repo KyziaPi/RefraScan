@@ -59,4 +59,36 @@ Macro Recall        : 0.6046 ± 0.0431
 Accuracy            : 0.7215 ± 0.0374
 
 densenet121
+Macro F1            : 0.4905 ± 0.0371
+Balanced Accuracy   : 0.5479 ± 0.0282
+Macro Precision     : 0.5061 ± 0.0240
+Macro Recall        : 0.5479 ± 0.0282
+Accuracy            : 0.6606 ± 0.0372
+
+
+Seed-level paired Wilcoxon tests (Holm-adjusted):
+           Metric                             Test      Model A     Model B  Paired seeds   Mean A   Mean B  Mean difference (B - A)  Median difference (B - A)  B wins  Wilcoxon statistic  p-value  Holm-adjusted p-value
+         Macro F1 Wilcoxon signed-rank (two-sided) efficientnet    resnet50             3 0.548649 0.564397                 0.015748                   0.015309       3                 0.0     0.25                    1.0
+         Macro F1 Wilcoxon signed-rank (two-sided) efficientnet densenet121             3 0.548649 0.535566                -0.013083                   0.019962       2                 3.0     1.00                    1.0
+         Macro F1 Wilcoxon signed-rank (two-sided)     resnet50 densenet121             3 0.564397 0.535566                -0.028831                  -0.011766       1                 1.0     0.50                    1.0
+Balanced Accuracy Wilcoxon signed-rank (two-sided) efficientnet    resnet50             3 0.599616 0.605772                 0.006156                   0.001954       2                 2.0     0.75                    1.0
+Balanced Accuracy Wilcoxon signed-rank (two-sided) efficientnet densenet121             3 0.599616 0.592953                -0.006663                   0.021493       2                 3.0     1.00                    1.0
+Balanced Accuracy Wilcoxon signed-rank (two-sided)     resnet50 densenet121             3 0.605772 0.592953                -0.012819                  -0.001343       1                 2.0     0.75                    1.0
+
+
+Macro F1	Balanced Accuracy	Accuracy
+mean	std	mean	std	mean	std
+Model						
+densenet121	0.535566	0.053556	0.592953	0.047043	0.683928	0.038102
+efficientnet	0.548649	0.052155	0.599616	0.043536	0.692163	0.034458
+resnet50	0.564397	0.043095	0.605772	0.039373	0.705069	0.035882
+
+
+Metric	Test	Model A	Model B	Paired seeds	Mean A	Mean B	Mean difference (B - A)	Median difference (B - A)	B wins	Wilcoxon statistic	p-value	Holm-adjusted p-value
+0	Macro F1	Wilcoxon signed-rank (two-sided)	efficientnet	resnet50	3	0.548649	0.564397	0.015748	0.015309	3	0.0	0.25	1.0
+1	Macro F1	Wilcoxon signed-rank (two-sided)	efficientnet	densenet121	3	0.548649	0.535566	-0.013083	0.019962	2	3.0	1.00	1.0
+2	Macro F1	Wilcoxon signed-rank (two-sided)	resnet50	densenet121	3	0.564397	0.535566	-0.028831	-0.011766	1	1.0	0.50	1.0
+3	Balanced Accuracy	Wilcoxon signed-rank (two-sided)	efficientnet	resnet50	3	0.599616	0.605772	0.006156	0.001954	2	2.0	0.75	1.0
+4	Balanced Accuracy	Wilcoxon signed-rank (two-sided)	efficientnet	densenet121	3	0.599616	0.592953	-0.006663	0.021493	2	3.0	1.00	1.0
+5	Balanced Accuracy	Wilcoxon signed-rank (two-sided)	resnet50	densenet121	3	0.605772	0.592953	-0.012819	-0.001343	1	2.0	0.75	1.0
 
