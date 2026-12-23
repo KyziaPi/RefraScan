@@ -437,6 +437,16 @@ def run_cross_validation(
         start=1,
     ):
         print(f"\n--- Fold {fold}/{n_splits} ---")
+        
+        fold_csv = os.path.join(
+            output_dir,
+            f"{model_name}_seed_{random_state}_fold_{fold}_metrics.csv",
+        )
+        if os.path.isfile(fold_csv):
+            print(f"Skipping Fold {fold}/{n_splits} (already saved at {fold_csv})")
+            fold_rows.append(pd.read_csv(fold_csv).iloc[0].to_dict())
+            fold_models.append(None)
+            continue
 
         outer_train_df = (
             development_df.iloc[train_idx].copy().reset_index(drop=True)
@@ -653,6 +663,7 @@ def run_cross_validation(
         fold_row["Inner Validation Records"] = len(val_df)
         fold_row["Outer Validation Records"] = len(outer_val_df)
         fold_row["Image Harmonization"] = image_harmonization
+        pd.DataFrame([fold_row]).to_csv(fold_csv, index=False)
         fold_rows.append(fold_row)
         fold_models.append(saved_path)
 
