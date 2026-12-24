@@ -119,6 +119,8 @@ def build_densenet121(
     return models.Model(inputs=inputs, outputs=output, name="densenet121")
 
 
+<<<<<<< HEAD
+=======
 def build_age(
     num_classes=3,
     dropout_rate=0.2,
@@ -137,6 +139,7 @@ def build_age(
     return models.Model(inputs=age_input, outputs=output, name="age")
 
 
+>>>>>>> TAIMMA
 def build_model(
     model_name,
     input_image_shape, 
@@ -154,6 +157,10 @@ def build_model(
         return build_resnet50(input_image_shape, num_metadata_features, num_classes, dropout_rate, use_metadata)
     elif model_name == "densenet121":
         return build_densenet121(input_image_shape, num_metadata_features, num_classes, dropout_rate, use_metadata)
+<<<<<<< HEAD
+    else:
+        raise ValueError(f"Unknown model name: {model_name}. Choose from 'efficientnet', 'resnet50', or 'densenet121'.")
+=======
     elif model_name == "age":
         return build_age(num_classes=num_classes, dropout_rate=dropout_rate)
     else:
@@ -161,6 +168,7 @@ def build_model(
             f"Unknown model name: {model_name}. Choose from 'age', "
             "'efficientnet', 'resnet50', or 'densenet121'."
         )
+>>>>>>> TAIMMA
 
 
 def set_fine_tuning(model, model_name, trainable_layers=30):

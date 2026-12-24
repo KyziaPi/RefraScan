@@ -3,25 +3,36 @@
 # Model Evaluation and Performance Metrics
 # ============================================================
 
+<<<<<<< HEAD
+=======
 import json
 import os
 
+>>>>>>> TAIMMA
 import numpy as np
 import pandas as pd
 
 from sklearn.metrics import (
+<<<<<<< HEAD
+=======
     average_precision_score,
+>>>>>>> TAIMMA
     accuracy_score,
     balanced_accuracy_score,
     classification_report,
     confusion_matrix,
     f1_score,
+<<<<<<< HEAD
+    precision_score,
+    recall_score,
+=======
     precision_recall_curve,
     precision_score,
     precision_recall_fscore_support,
     recall_score,
     roc_auc_score,
     roc_curve,
+>>>>>>> TAIMMA
 )
 
 
@@ -154,6 +165,8 @@ def evaluate_model(model, test_ds, y_true, steps=None, class_names=CLASS_NAMES):
     return result
 
 
+<<<<<<< HEAD
+=======
 def _canonicalize_source(value):
     if pd.isna(value):
         raise ValueError("Source labels must not be missing.")
@@ -622,6 +635,7 @@ def export_holdout_diagnostics(diagnostics, output_dir):
         json.dump(diagnostics, output_file, indent=2, allow_nan=False)
 
 
+>>>>>>> TAIMMA
 # ============================================================
 # Metrics Export
 # ============================================================

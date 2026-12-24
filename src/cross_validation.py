@@ -1,4 +1,10 @@
 # src/cross_validation.py
+<<<<<<< HEAD
+import os
+import math
+import numpy as np
+import pandas as pd
+=======
 import json
 import math
 import os
@@ -9,32 +15,44 @@ from itertools import combinations
 import numpy as np
 import pandas as pd
 import tensorflow as tf
+>>>>>>> TAIMMA
 from sklearn.model_selection import StratifiedGroupKFold, GroupShuffleSplit
 
 from src.preprocessing import (
     CLASS_NAMES,
+<<<<<<< HEAD
+    calculate_class_weights,
+=======
     IMAGE_SOURCE_CAMERAS,
     IMAGE_HARMONIZATION_METHODS,
     calculate_class_weights,
     create_age_generator,
+>>>>>>> TAIMMA
     create_image_generator,
     create_multimodal_generator,
     scale_age_feature,
 )
 from src.models import build_model, set_fine_tuning
 from src.train import train_model
+<<<<<<< HEAD
+from src.evaluate import evaluate_model, metrics_to_row
+=======
 from src.evaluate import (
     evaluate_holdout_diagnostics,
     evaluate_model,
     export_holdout_diagnostics,
     metrics_to_row,
 )
+>>>>>>> TAIMMA
 
 
 RANDOM_STATE = 42
 
 MODEL_INPUT_SHAPES = {
+<<<<<<< HEAD
+=======
     "age": (1,),
+>>>>>>> TAIMMA
     "efficientnet": (300, 300, 3),
     "resnet50": (224, 224, 3),
     "densenet121": (224, 224, 3),
@@ -53,6 +71,8 @@ def get_input_image_shape(model_name):
     return MODEL_INPUT_SHAPES[model_name]
 
 
+<<<<<<< HEAD
+=======
 def _is_age_model(model_name):
     return str(model_name).lower() == "age"
 
@@ -119,6 +139,7 @@ def _set_fold_seed(seed):
     tf.random.set_seed(seed)
 
 
+>>>>>>> TAIMMA
 def split_holdout_test(
     df,
     patient_col="ID",
@@ -235,6 +256,11 @@ def _build_generators(
     target_size,
     use_metadata=False,
     metadata_cols=None,
+<<<<<<< HEAD
+):
+    """Build training and validation generators using identical image rules."""
+    if use_metadata:
+=======
     image_harmonization="fov_clahe",
 ):
     """Build training and validation generators using identical image rules."""
@@ -252,6 +278,7 @@ def _build_generators(
             shuffle=False,
         )
     elif use_metadata:
+>>>>>>> TAIMMA
         train_gen = create_multimodal_generator(
             train_df,
             metadata_cols=metadata_cols,
@@ -260,7 +287,10 @@ def _build_generators(
             augment=True,
             preprocess_fn=preprocess_input,
             shuffle=True,
+<<<<<<< HEAD
+=======
             harmonization=image_harmonization,
+>>>>>>> TAIMMA
         )
         val_gen = create_multimodal_generator(
             val_df,
@@ -270,7 +300,10 @@ def _build_generators(
             augment=False,
             preprocess_fn=preprocess_input,
             shuffle=False,
+<<<<<<< HEAD
+=======
             harmonization=image_harmonization,
+>>>>>>> TAIMMA
         )
     else:
         train_gen = create_image_generator(
@@ -280,7 +313,10 @@ def _build_generators(
             augment=True,
             preprocess_fn=preprocess_input,
             shuffle=True,
+<<<<<<< HEAD
+=======
             harmonization=image_harmonization,
+>>>>>>> TAIMMA
         )
         val_gen = create_image_generator(
             val_df,
@@ -289,7 +325,10 @@ def _build_generators(
             augment=False,
             preprocess_fn=preprocess_input,
             shuffle=False,
+<<<<<<< HEAD
+=======
             harmonization=image_harmonization,
+>>>>>>> TAIMMA
         )
 
     return train_gen, val_gen
@@ -302,6 +341,10 @@ def _build_test_generator(
     target_size,
     use_metadata=False,
     metadata_cols=None,
+<<<<<<< HEAD
+):
+    """Create a deterministic holdout generator for the final evaluation only."""
+=======
     image_harmonization="fov_clahe",
 ):
     """Create a deterministic holdout generator for the final evaluation only."""
@@ -312,6 +355,7 @@ def _build_test_generator(
             age_col="age_scaled",
             shuffle=False,
         )
+>>>>>>> TAIMMA
     if use_metadata:
         return create_multimodal_generator(
             test_df,
@@ -321,7 +365,10 @@ def _build_test_generator(
             augment=False,
             preprocess_fn=preprocess_input,
             shuffle=False,
+<<<<<<< HEAD
+=======
             harmonization=image_harmonization,
+>>>>>>> TAIMMA
         )
 
     return create_image_generator(
@@ -331,7 +378,10 @@ def _build_test_generator(
         augment=False,
         preprocess_fn=preprocess_input,
         shuffle=False,
+<<<<<<< HEAD
+=======
         harmonization=image_harmonization,
+>>>>>>> TAIMMA
     )
 
 
@@ -366,6 +416,17 @@ def run_cross_validation(
     fine_tune_epochs=15,
     fine_tune_learning_rate=1e-5,
     fine_tune_stages=None,
+<<<<<<< HEAD
+):
+    """
+    Run the controlled development-data experiment.
+
+    IMPORTANT: this function evaluates only validation folds. The 15% holdout
+    is returned separately and is never used to select a model or hyperparameter.
+    """
+    if preprocess_input is None:
+        raise ValueError("A backbone-specific preprocess_input function is required.")
+=======
     save_checkpoints=True,
     inner_splits=5,
     random_state=RANDOM_STATE,
@@ -387,16 +448,21 @@ def run_cross_validation(
             f"Unknown image_harmonization {image_harmonization!r}; choose from "
             f"{IMAGE_HARMONIZATION_METHODS}."
         )
+>>>>>>> TAIMMA
 
     input_image_shape = get_input_image_shape(model_name)
 
     # Ensure experiment artifacts directory exists
     os.makedirs(output_dir, exist_ok=True)
 
+<<<<<<< HEAD
+    if use_metadata and metadata_cols is None:
+=======
     if _is_age_model(model_name):
         use_metadata = True
         metadata_cols = ["age_scaled"]
     elif use_metadata and metadata_cols is None:
+>>>>>>> TAIMMA
         raise ValueError("metadata_cols must be provided when use_metadata=True.")
 
     # -------------------------------------------------------------------------
@@ -409,22 +475,34 @@ def run_cross_validation(
     )
 
     # -------------------------------------------------------------------------
+<<<<<<< HEAD
+    # 2. Ten-fold Stratified Group CV on the remaining 85%.
+=======
     # 2. Stratified patient-grouped outer CV on the remaining 85%.
+>>>>>>> TAIMMA
     # -------------------------------------------------------------------------
     sgkf = StratifiedGroupKFold(
         n_splits=n_splits,
         shuffle=True,
+<<<<<<< HEAD
+        random_state=RANDOM_STATE,
+=======
         random_state=random_state,
+>>>>>>> TAIMMA
     )
 
     fold_rows = []
     fold_models = []
 
     print("\n" + "=" * 70)
+<<<<<<< HEAD
+    print(f"{model_name.upper()} | {'IMAGE + AGE' if use_metadata else 'IMAGE ONLY'}")
+=======
     print(
         f"{model_name.upper()} | "
         f"{'AGE ONLY' if _is_age_model(model_name) else ('IMAGE + AGE' if use_metadata else 'IMAGE ONLY')}"
     )
+>>>>>>> TAIMMA
     print(f"{n_splits}-FOLD STRATIFIED GROUP CROSS-VALIDATION")
     print("=" * 70)
 
@@ -437,6 +515,15 @@ def run_cross_validation(
         start=1,
     ):
         print(f"\n--- Fold {fold}/{n_splits} ---")
+<<<<<<< HEAD
+
+        train_df = development_df.iloc[train_idx].copy().reset_index(drop=True)
+        val_df = development_df.iloc[val_idx].copy().reset_index(drop=True)
+
+        # Explicit leakage check for this fold.
+        train_patients = set(train_df[patient_col])
+        val_patients = set(val_df[patient_col])
+=======
         
         fold_csv = os.path.join(
             output_dir,
@@ -467,10 +554,21 @@ def run_cross_validation(
         # Explicit leakage check for this fold.
         train_patients = set(outer_train_df[patient_col])
         val_patients = set(outer_val_df[patient_col])
+>>>>>>> TAIMMA
         overlap = train_patients & val_patients
         if overlap:
             raise RuntimeError(f"Patient leakage detected in fold {fold}: {overlap}")
 
+<<<<<<< HEAD
+        # Age is fitted ONLY on the training fold when it is part of the ablation.
+        if use_metadata:
+            train_df, val_df = scale_age_feature(
+                train_df,
+                val_df,
+                age_col="age",
+                scaler_save_path=os.path.join(
+                    output_dir, f"{model_name}_fold_{fold}_age_scaler.joblib"
+=======
         fold_seed = int((random_state * 1009 + fold) % (2**32 - 1))
         tf.keras.backend.clear_session()
         _set_fold_seed(fold_seed)
@@ -496,6 +594,7 @@ def run_cross_validation(
                 scaler_save_path=os.path.join(
                     output_dir,
                     f"{model_name}_seed_{random_state}_fold_{fold}_age_scaler.joblib",
+>>>>>>> TAIMMA
                 ),
             )
 
@@ -512,7 +611,10 @@ def run_cross_validation(
             target_size=input_image_shape[:2],
             use_metadata=use_metadata,
             metadata_cols=metadata_cols,
+<<<<<<< HEAD
+=======
             image_harmonization=image_harmonization,
+>>>>>>> TAIMMA
         )
 
         train_steps = math.ceil(len(train_df) / batch_size)
@@ -527,6 +629,11 @@ def run_cross_validation(
             use_metadata=use_metadata,
         )
 
+<<<<<<< HEAD
+        frozen_path = os.path.join(
+            output_dir, f"{model_name}_{'age' if use_metadata else 'image'}_fold_{fold}_frozen.keras"
+        )
+=======
         if save_checkpoints:
             frozen_name = (
                 f"{model_name}_{'age' if use_metadata else 'image'}_"
@@ -535,6 +642,7 @@ def run_cross_validation(
         else:
             frozen_name = f".tmp_{uuid.uuid4().hex}_frozen.keras"
         frozen_path = os.path.join(output_dir, frozen_name)
+>>>>>>> TAIMMA
 
         # ---------------------------------------------------------------------
         # 3. Train the frozen-backbone model first.
@@ -551,18 +659,29 @@ def run_cross_validation(
             class_weight=class_weights,
         )
 
+<<<<<<< HEAD
+=======
         if not save_checkpoints and os.path.isfile(frozen_path):
             os.remove(frozen_path)
+>>>>>>> TAIMMA
 
         # ---------------------------------------------------------------------
         # 4. Optional controlled fine-tuning of upper backbone layers.
         # ---------------------------------------------------------------------
+<<<<<<< HEAD
+        if fine_tune:
+=======
         if fine_tune and not _is_age_model(model_name):
+>>>>>>> TAIMMA
             # Progressive fine-tuning: begin with a small number of upper
             # layers, then expand the trainable region while keeping the
             # learning rate low. The exact stages are fixed before training.
             stages = fine_tune_stages or [fine_tune_layers]
+<<<<<<< HEAD
+            saved_path = frozen_path
+=======
             saved_path = frozen_path if save_checkpoints else None
+>>>>>>> TAIMMA
 
             for stage_number, trainable_layers in enumerate(stages, start=1):
                 print(
@@ -573,6 +692,12 @@ def run_cross_validation(
                     model, model_name, trainable_layers=trainable_layers
                 )
 
+<<<<<<< HEAD
+                fine_path = os.path.join(
+                    output_dir,
+                    f"{model_name}_{'age' if use_metadata else 'image'}_fold_{fold}_stage_{stage_number}.keras",
+                )
+=======
                 if save_checkpoints:
                     fine_name = (
                         f"{model_name}_{'age' if use_metadata else 'image'}_"
@@ -581,6 +706,7 @@ def run_cross_validation(
                 else:
                     fine_name = f".tmp_{uuid.uuid4().hex}_stage_{stage_number}.keras"
                 fine_path = os.path.join(output_dir, fine_name)
+>>>>>>> TAIMMA
 
                 # Recreate the finite validation generator for each fine-tuning
                 # stage because a finite generator is consumed by model.fit().
@@ -592,7 +718,10 @@ def run_cross_validation(
                     target_size=input_image_shape[:2],
                     use_metadata=use_metadata,
                     metadata_cols=metadata_cols,
+<<<<<<< HEAD
+=======
                     image_harmonization=image_harmonization,
+>>>>>>> TAIMMA
                 )
 
                 train_model(
@@ -606,6 +735,20 @@ def run_cross_validation(
                     save_path=fine_path,
                     class_weight=class_weights,
                 )
+<<<<<<< HEAD
+                saved_path = fine_path
+        else:
+            saved_path = frozen_path
+
+        # ---------------------------------------------------------------------
+        # 5. Validation is the ONLY evaluation used during model selection.
+        # ---------------------------------------------------------------------
+        # Recreate validation generator so evaluation starts at the first
+        # validation record rather than at the generator's previous state.
+        eval_val_gen = (
+            create_multimodal_generator(
+                val_df,
+=======
                 if save_checkpoints:
                     saved_path = fine_path
                 elif os.path.isfile(fine_path):
@@ -627,29 +770,47 @@ def run_cross_validation(
             if _is_age_model(model_name)
             else create_multimodal_generator(
                 outer_val_df,
+>>>>>>> TAIMMA
                 metadata_cols=metadata_cols,
                 batch_size=batch_size,
                 target_size=input_image_shape[:2],
                 augment=False,
                 preprocess_fn=preprocess_input,
                 shuffle=False,
+<<<<<<< HEAD
+            )
+            if use_metadata
+            else create_image_generator(
+                val_df,
+=======
                 harmonization=image_harmonization,
             )
             if use_metadata
             else create_image_generator(
                 outer_val_df,
+>>>>>>> TAIMMA
                 batch_size=batch_size,
                 target_size=input_image_shape[:2],
                 augment=False,
                 preprocess_fn=preprocess_input,
                 shuffle=False,
+<<<<<<< HEAD
+=======
                 harmonization=image_harmonization,
+>>>>>>> TAIMMA
             )
         )
 
         val_result = evaluate_model(
             model=model,
             test_ds=eval_val_gen,
+<<<<<<< HEAD
+            y_true=val_df[target_col].values,
+            steps=val_steps,
+            class_names=CLASS_NAMES,
+        )
+        fold_rows.append(metrics_to_row(val_result, fold=fold, model_name=model_name))
+=======
             y_true=outer_val_df[target_col].values,
             steps=math.ceil(len(outer_val_df) / batch_size),
             class_names=CLASS_NAMES,
@@ -665,13 +826,18 @@ def run_cross_validation(
         fold_row["Image Harmonization"] = image_harmonization
         pd.DataFrame([fold_row]).to_csv(fold_csv, index=False)
         fold_rows.append(fold_row)
+>>>>>>> TAIMMA
         fold_models.append(saved_path)
 
     results_df = pd.DataFrame(fold_rows)
     _print_summary(
         results_df,
+<<<<<<< HEAD
+        f"{model_name.upper()} | {'IMAGE + AGE' if use_metadata else 'IMAGE ONLY'} CV SUMMARY",
+=======
         f"{model_name.upper()} | "
         f"{'AGE ONLY' if _is_age_model(model_name) else ('IMAGE + AGE' if use_metadata else 'IMAGE ONLY')} CV SUMMARY",
+>>>>>>> TAIMMA
     )
 
     return {
@@ -682,6 +848,8 @@ def run_cross_validation(
     }
 
 
+<<<<<<< HEAD
+=======
 def paired_seed_level_tests(
     fold_results,
     model_names,
@@ -962,6 +1130,7 @@ def run_seeded_model_comparison(
     }
 
 
+>>>>>>> TAIMMA
 def evaluate_holdout_once(
     model,
     holdout_df,
@@ -971,12 +1140,15 @@ def evaluate_holdout_once(
     metadata_cols=None,
     class_names=CLASS_NAMES,
     model_name="efficientnet",
+<<<<<<< HEAD
+=======
     patient_col="ID",
     source_col="data_origin",
     n_bootstrap=2000,
     diagnostics_random_state=42,
     diagnostics_output_dir="artifacts/holdout_diagnostics",
     image_harmonization="fov_clahe",
+>>>>>>> TAIMMA
 ):
     """
     Evaluate the untouched holdout exactly once.
@@ -984,6 +1156,8 @@ def evaluate_holdout_once(
     This function must only be called after architecture/model configuration has
     already been selected using development-data cross-validation.
     """
+<<<<<<< HEAD
+=======
     required_columns = {patient_col, source_col, "classification_encoded"}
     missing_columns = required_columns - set(holdout_df.columns)
     if missing_columns:
@@ -992,6 +1166,7 @@ def evaluate_holdout_once(
             f"{sorted(missing_columns)}"
         )
 
+>>>>>>> TAIMMA
     input_image_shape = get_input_image_shape(model_name)
 
     holdout_gen = _build_test_generator(
@@ -1001,7 +1176,10 @@ def evaluate_holdout_once(
         target_size=input_image_shape[:2],
         use_metadata=use_metadata,
         metadata_cols=metadata_cols,
+<<<<<<< HEAD
+=======
         image_harmonization=image_harmonization,
+>>>>>>> TAIMMA
     )
     
     holdout_steps = math.ceil(len(holdout_df) / batch_size)
@@ -1014,6 +1192,8 @@ def evaluate_holdout_once(
         class_names=class_names,
     )
 
+<<<<<<< HEAD
+=======
     if len(result["y_true"]) != len(holdout_df):
         raise RuntimeError(
             "Holdout inference did not produce one prediction per record; "
@@ -1053,6 +1233,7 @@ def evaluate_holdout_once(
 
     if diagnostics_output_dir is not None:
         print(f"Diagnostic files written to: {diagnostics_output_dir}")
+>>>>>>> TAIMMA
     print("\n*** FINAL HOLDOUT EVALUATION COMPLETED ONCE ***")
     return result
 
@@ -1072,7 +1253,10 @@ def train_final_on_development(
     fine_tune_epochs=15,
     fine_tune_learning_rate=1e-5,
     fine_tune_stages=None,
+<<<<<<< HEAD
+=======
     image_harmonization="fov_clahe",
+>>>>>>> TAIMMA
 ):
     """
     Train the selected final configuration on all 85% development data.
@@ -1081,6 +1265,10 @@ def train_final_on_development(
     single final holdout evaluation.
     """
     train_df = development_df.copy().reset_index(drop=True)
+<<<<<<< HEAD
+    input_image_shape = get_input_image_shape(model_name)
+
+=======
     if image_harmonization not in IMAGE_HARMONIZATION_METHODS:
         raise ValueError(
             f"Unknown image_harmonization {image_harmonization!r}; choose from "
@@ -1091,6 +1279,7 @@ def train_final_on_development(
     if _is_age_model(model_name):
         use_metadata = True
         metadata_cols = ["age_scaled"]
+>>>>>>> TAIMMA
     if use_metadata:
         # For the final model, fit the age scaler on ALL development records.
         train_df, _ = scale_age_feature(
@@ -1106,6 +1295,17 @@ def train_final_on_development(
 
     class_weights = calculate_class_weights(train_df, "classification_encoded")
 
+<<<<<<< HEAD
+    train_gen, _ = _build_generators(
+        train_df,
+        train_df,
+        preprocess_input,
+        batch_size,
+        target_size=input_image_shape[:2],
+        use_metadata=use_metadata,
+        metadata_cols=metadata_cols,
+    )
+=======
     if _is_age_model(model_name):
         train_gen = create_age_generator(
             train_df,
@@ -1124,6 +1324,7 @@ def train_final_on_development(
             metadata_cols=metadata_cols,
             image_harmonization=image_harmonization,
         )
+>>>>>>> TAIMMA
 
     model = build_model(
         model_name=model_name,
@@ -1152,7 +1353,11 @@ def train_final_on_development(
     )
 
 
+<<<<<<< HEAD
+    if fine_tune:
+=======
     if fine_tune and not _is_age_model(model_name):
+>>>>>>> TAIMMA
         # Apply the same progressive fine-tuning schedule selected during CV.
         stages = fine_tune_stages or [fine_tune_layers]
         for stage_number, trainable_layers in enumerate(stages, start=1):

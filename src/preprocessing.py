@@ -7,12 +7,17 @@ import numpy as np
 import pandas as pd
 
 from sklearn.preprocessing import MinMaxScaler
+<<<<<<< HEAD
+=======
 from sklearn.model_selection import train_test_split
+>>>>>>> TAIMMA
 from sklearn.utils import class_weight
 
 
 CLASS_NAMES = ["Emmetropia", "Myopia", "Hyperopia"]
 CLASS_MAPPING = {"Emmetropia": 0, "Myopia": 1, "Hyperopia": 2}
+<<<<<<< HEAD
+=======
 IMAGE_HARMONIZATION_METHODS = (
     "none",
     "fov",
@@ -24,6 +29,7 @@ IMAGE_SOURCE_CAMERAS = {
     "AUF-MC": {"camera": "Topcon NW500", "nominal_fov_percent": 50},
     "PAPILA": {"camera": "Topcon TRC-NW400", "nominal_fov_percent": 30},
 }
+>>>>>>> TAIMMA
 
 # Refractive measurements are intentionally excluded from every model input.
 TARGET_DERIVED_COLUMNS = {
@@ -318,6 +324,10 @@ def majority_class_baseline(df, target_col="classification_encoded"):
     }
 
 
+<<<<<<< HEAD
+def load_and_preprocess_image(img_path, target_size):
+    """Load an RGB fundus image and resize it with preserved aspect ratio."""
+=======
 def crop_fundus_fov(image):
     """Crop the detected fundus field to a centered, standardized circle."""
     image = np.asarray(image)
@@ -430,17 +440,23 @@ def apply_fundus_harmonization(image, method="none"):
 
 def load_and_preprocess_image(img_path, target_size, harmonization="none"):
     """Harmonize before resize; keep legacy aspect-ratio padding for raw input."""
+>>>>>>> TAIMMA
     img = cv2.imread(img_path)
     if img is None:
         raise FileNotFoundError(f"Image not found at path: {img_path}")
 
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+<<<<<<< HEAD
+    h, w = img.shape[:2]
+    th, tw = target_size
+=======
     img = apply_fundus_harmonization(img, method=harmonization)
     h, w = img.shape[:2]
     th, tw = target_size
     if harmonization != "none":
         return cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA)
 
+>>>>>>> TAIMMA
     scale = min(tw / w, th / h)
     nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
 
@@ -493,7 +509,10 @@ def create_image_generator(
     augment=False,
     preprocess_fn=None,
     shuffle=False,
+<<<<<<< HEAD
+=======
     harmonization="none",
+>>>>>>> TAIMMA
 ):
     """
     Create a finite deterministic generator for validation/test and a shuffled
@@ -518,11 +537,15 @@ def create_image_generator(
 
             for idx in batch_indices:
                 row = df_copy.iloc[idx]
+<<<<<<< HEAD
+                img = load_and_preprocess_image(row["full_path"], target_size)
+=======
                 img = load_and_preprocess_image(
                     row["full_path"],
                     target_size,
                     harmonization=harmonization,
                 )
+>>>>>>> TAIMMA
 
                 if augment:
                     img = augment_image(img)
@@ -543,14 +566,22 @@ def create_multimodal_generator(
     augment=False,
     preprocess_fn=None,
     shuffle=False,
+<<<<<<< HEAD
+):
+    """Finite generator for the final FUNDUS IMAGE + AGE ablation."""
+=======
     origin_categories=None,
     harmonization="none",
 ):
     """Multimodal generator supporting numeric features and optional data_origin."""
+>>>>>>> TAIMMA
     if not metadata_cols:
         raise ValueError("metadata_cols must contain at least one feature.")
 
     df_copy = df.copy().reset_index(drop=True)
+<<<<<<< HEAD
+    metadata = df_copy[metadata_cols].astype(np.float32).values
+=======
 
     # Separate numeric columns from categorical columns (like 'data_origin')
     numeric_cols = [c for c in metadata_cols if pd.api.types.is_numeric_dtype(df_copy[c])]
@@ -572,6 +603,7 @@ def create_multimodal_generator(
             meta_parts.append(dummies.values)
 
     metadata = np.hstack(meta_parts).astype(np.float32)
+>>>>>>> TAIMMA
     indices = np.arange(len(df_copy))
 
     while True:
@@ -586,11 +618,15 @@ def create_multimodal_generator(
 
             for idx in batch_indices:
                 row = df_copy.iloc[idx]
+<<<<<<< HEAD
+                img = load_and_preprocess_image(row["full_path"], target_size)
+=======
                 img = load_and_preprocess_image(
                     row["full_path"],
                     target_size,
                     harmonization=harmonization,
                 )
+>>>>>>> TAIMMA
                 if augment:
                     img = augment_image(img)
                 if preprocess_fn is not None:
@@ -603,6 +639,8 @@ def create_multimodal_generator(
                 np.asarray(images, dtype=np.float32),
                 np.asarray(meta_batch, dtype=np.float32),
             ), np.asarray(labels, dtype=np.int32)
+<<<<<<< HEAD
+=======
             
 
 def split_data_by_patient(df, patient_col='ID', target_col='classification_encoded', test_size=0.30, val_ratio=0.50, random_state=42):
@@ -683,6 +721,7 @@ def create_age_generator(
             ].astype(np.int32).to_numpy()
 
             yield ages, labels
+>>>>>>> TAIMMA
 
 
 def calculate_class_weights(df, target_col):
