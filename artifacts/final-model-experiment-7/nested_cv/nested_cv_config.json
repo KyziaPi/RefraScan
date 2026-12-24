@@ -1,0 +1,47 @@
+{
+  "model_names": [
+    "efficientnet",
+    "resnet50",
+    "densenet121"
+  ],
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "outer_splits": 5,
+  "inner_splits": 5,
+  "fine_tuning": {
+    "enabled": true,
+    "trainable_layer_stages": [
+      10,
+      30
+    ],
+    "epochs_per_stage": 15,
+    "learning_rate": 1e-05
+  },
+  "loss": "SparseCategoricalFocalLoss(gamma=2.0) with inner-train class weights",
+  "early_stopping": {
+    "monitor": "val_loss",
+    "patience": 7,
+    "restore_best_weights": true,
+    "validation_partition": "patient-grouped inner split"
+  },
+  "fold_seed_strategy": "seed * 1009 + 1-based outer fold",
+  "frozen_epochs": 30,
+  "frozen_learning_rate": 0.0001,
+  "batch_size": 16,
+  "image_harmonization": "none",
+  "source_camera_mapping": {
+    "AUF-MC": {
+      "camera": "Topcon NW500",
+      "nominal_fov_percent": 50
+    },
+    "PAPILA": {
+      "camera": "Topcon TRC-NW400",
+      "nominal_fov_percent": 30
+    }
+  },
+  "fixed_holdout_random_state": 42,
+  "save_checkpoints": false
+}
