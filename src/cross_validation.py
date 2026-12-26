@@ -238,7 +238,7 @@ def _build_generators(
     image_harmonization="fov_clahe",
 ):
     """Build training and validation generators using identical image rules."""
-    if use_metadata and metadata_cols == ["age_scaled"]:
+    if use_metadata and metadata_cols == ["age_scaled"] and preprocess_input is None:
         train_gen = create_age_generator(
             train_df,
             batch_size=batch_size,
@@ -305,7 +305,7 @@ def _build_test_generator(
     image_harmonization="fov_clahe",
 ):
     """Create a deterministic holdout generator for the final evaluation only."""
-    if use_metadata and metadata_cols == ["age_scaled"]:
+    if use_metadata and metadata_cols == ["age_scaled"] and preprocess_input is None:
         return create_age_generator(
             test_df,
             batch_size=batch_size,
